@@ -1,22 +1,32 @@
 #ifndef __DFS_SHARED__
 #define __DFS_SHARED__
 
+#include <stdbool.h>
+
+typedef unsigned int uint32;
+
 typedef struct dfs_superblock {
-  // STUDENT: put superblock internals here
+    // STUDENT: put superblock internals here
+    bool valid;
+    uint32 block_size;
+    uint32 num_blocks;
+    uint32 inode_block;
+    uint32 num_inodes;
+    uint32 freemap_block;
 } dfs_superblock;
 
-#define DFS_BLOCKSIZE 1024  // Must be an integer multiple of the disk blocksize
+#define DFS_MAX_BLOCKSIZE 1024  // Must be an integer multiple of the disk blocksize
 
 typedef struct dfs_block {
-  char data[DFS_BLOCKSIZE];
+    char data[DFS_MAX_BLOCKSIZE];
 } dfs_block;
 
 typedef struct dfs_inode {
-  // STUDENT: put inode structure internals here
-  // IMPORTANT: sizeof(dfs_inode) MUST return 128 in order to fit in enough
-  // inodes in the filesystem (and to make your life easier).  To do this, 
-  // adjust the maximumm length of the filename until the size of the overall inode 
-  // is 128 bytes.
+    // STUDENT: put inode structure internals here
+    // IMPORTANT: sizeof(dfs_inode) MUST return 128 in order to fit in enough
+    // inodes in the filesystem (and to make your life easier).  To do this,
+    // adjust the maximumm length of the filename until the size of the overall inode
+    // is 128 bytes.
 } dfs_inode;
 
 #define DFS_MAX_FILESYSTEM_SIZE 0x4000000  // 64MB

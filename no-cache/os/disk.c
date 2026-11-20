@@ -14,9 +14,8 @@ int DiskBytesPerBlock() {
 }
 
 //----------------------------------------------------------------------------
-// DiskSize returns the size of the hard disk, in bytes.
+// DiskSize returns the size of the hard disk, in bytes. Default: 64 MB
 //----------------------------------------------------------------------------
-
 int DiskSize() {
     return DISK_BLOCKSIZE * DISK_NUMBLOCKS;
 }
@@ -52,7 +51,7 @@ int DiskCreate() {
     for(i=0; i<DISK_NUMBLOCKS; i++) {
         FsWrite(fsfd, b.data, DISK_BLOCKSIZE);
     }
-    
+
     // Close the hard disk file
     if (FsClose(fsfd) < 0) {
         printf("DiskCreate: unable to close open file!\n");
@@ -62,7 +61,7 @@ int DiskCreate() {
 }
 
 //----------------------------------------------------------------------------
-// DiskWriteBlock writes one block to the disk, using the bytes pointed to 
+// DiskWriteBlock writes one block to the disk, using the bytes pointed to
 // by memory.  The blocksize is specified by DISK_BLOCKSIZE.    Returns
 // the number of bytes written on success, or DISK_FAIL on failure.
 //----------------------------------------------------------------------------
@@ -122,7 +121,7 @@ int DiskReadBlock (uint32 blocknum, disk_block *b) {
         printf("DiskReadBlock: cannot read from block larger than filesystem size\n");
         return DISK_FAIL;
     }
-    
+
     filename = DISK_FILENAME;
     if (filename[11] == 'X') {
         printf("DiskReadBlock: you didn't change the filesystem filename in include/os/disk.h.  Cowardly refusing to do anything.\n");
