@@ -5,7 +5,10 @@
 #ifndef  __dlxos_h__
 #define  __dlxos_h__
 
-typedef  unsigned int  uint32;
+#ifndef DLX_UINT32_DEFINED
+#define DLX_UINT32_DEFINED
+typedef unsigned int uint32;
+#endif
 
 #include "misc.h"
 

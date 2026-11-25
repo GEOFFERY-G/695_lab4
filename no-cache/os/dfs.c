@@ -7,7 +7,7 @@
 #include "synch.h"
 
 //static dfs_inode inodes[/*specify size*/ ]; // all inodes
-//static dfs_superblock sb; // superblock
+static dfs_superblock sb; // superblock
 //static uint32 fbv[/*specify size*/]; // Free block vector
 
 static uint32 negativeone = 0xFFFFFFFF;
@@ -39,12 +39,10 @@ void DfsModuleInit() {
 // memory as invalid.  This is really only useful when formatting
 // the disk, to prevent the current memory version from overwriting
 // what you already have on the disk when the OS exits.
+// Syscall for dfs_invalidate()
 //-----------------------------------------------------------------
-
 void DfsInvalidate() {
-// This is just a one-line function which sets the valid bit of the 
-// superblock to 0.
-
+    sb.valid = 0;
 }
 
 //-------------------------------------------------------------------
