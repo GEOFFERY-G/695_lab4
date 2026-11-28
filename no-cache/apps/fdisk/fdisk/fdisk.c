@@ -50,7 +50,7 @@ void main (int argc, char *argv[])
 
     // Boot (DISKB 0)
     bzero((char*)&zero, sizeof(dfs_block));
-    check_err(disk_write_block(FDISK_BOOT_DISKB_START, zero.data),
+    check_err(disk_write_block(DISK_BOOT_DISKB_START, zero.data),
               "Failed to write boot block!\n");
 
     // Inodes (FSB 1-32)
@@ -87,27 +87,29 @@ void main (int argc, char *argv[])
         }
     }
 
-    // Superblock (DISKB 1)
+    // Superblock (physical block 1) and duplicate (last physical block)
     // Validates the file system so do last
     {
         dfs_block superblock;
         dfs_superblock sb;
+        const uint32 last_disk_block = disksize / diskblocksize - 1;
+
         bzero((char*)&sb, sizeof(sb));
         sb.valid = 1;
         sb.block_size = FS_BLOCK_SIZE;
         sb.num_blocks = disksize / FS_BLOCK_SIZE;
         sb.inode_block = FDISK_INODE_ARR_FSB_START;
         sb.num_inodes = FDISK_INODE_NUM_BLOCKS * (FS_BLOCK_SIZE / sizeof(dfs_inode));
-        sb.freemap_block = FDISK_FBV_FSB_START;
+        sb.fbv_block = FDISK_FBV_FSB_START;
 
         bzero(superblock.data, sizeof(superblock.data));
         bcopy((char*)&sb, superblock.data, sizeof(sb));
         check_err(
-                FdiskWriteBlock(FDISK_DUP_SUPERBLOCK_FSB_START, &superblock),
+                disk_write_block(last_disk_block, superblock.data),
                 "Failed to write duplicate superblock!\n"
                 );
         check_err(
-                disk_write_block(FDISK_SUPERBLOCK_DISKB_START, superblock.data),
+                disk_write_block(DISK_SUPERBLOCK_DISKB_START, superblock.data),
                 "Failed to write primary superblock!\n"
                 );
     }

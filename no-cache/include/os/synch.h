@@ -15,6 +15,7 @@
 #define	_synch_h_
 
 #include "queue.h"
+#include "stdtypes.h"
 
 #define SYNC_FAIL -1    // Used as return values from most synchronization functions.
 #define SYNC_SUCCESS 1  // Note that many functions return a handle, hence the -1 value

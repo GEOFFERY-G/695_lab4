@@ -1,19 +1,15 @@
 #ifndef __DFS_SHARED__
 #define __DFS_SHARED__
 
+#include "stdtypes.h"
 
 #define DFS_MAX_FILESYSTEM_SIZE 0x4000000  // 64MB
 
 #define DFS_FAIL -1
 #define DFS_SUCCESS 1
 
-#define ERR_CHECK(expr, msg)
-
-#ifndef DLX_UINT32_DEFINED
-#define DLX_UINT32_DEFINED
-typedef unsigned int uint32;
-#endif
-typedef unsigned char uint8;
+#define DISK_BOOT_DISKB_START   0
+#define DISK_SUPERBLOCK_DISKB_START  1
 
 typedef struct dfs_superblock {
     // STUDENT: put superblock internals here
@@ -21,7 +17,7 @@ typedef struct dfs_superblock {
     uint32 num_blocks;
     uint32 inode_block;
     uint32 num_inodes;
-    uint32 freemap_block;
+    uint32 fbv_block;
     uint8 valid;
 } dfs_superblock;
 
@@ -46,8 +42,6 @@ typedef struct dfs_inode {
     uint8 valid;
     char filename[DFS_MAX_FILENAME_LENGTH];
 } dfs_inode;
-
-
 
 
 #endif

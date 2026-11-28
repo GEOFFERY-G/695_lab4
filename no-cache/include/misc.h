@@ -5,6 +5,8 @@
 #ifndef	_misc_h_
 #define	_misc_h_
 
+#define CEIL_DIV(n, d) ((n) / (d) + ((n) % (d) != 0))
+
 extern char*	dstrcpy(char*, const char*);
 extern char*	dstrncpy(char*, const char*, int n);
 extern const char *dstrstr (const char *, const char *);

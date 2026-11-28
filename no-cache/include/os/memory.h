@@ -9,6 +9,8 @@
 #ifndef	_memory_h_
 #define	_memory_h_
 
+#include "stdtypes.h"
+
 // We can read this address in I/O space to figure out how much memory
 // is available on the system.
 #define	DLX_MEMSIZE_ADDRESS	0xffff0000

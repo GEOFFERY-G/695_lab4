@@ -18,6 +18,12 @@ typedef int mbox_t;
 #define SYNC_SUCCESS 1
 
 //---------------------------------------------------------------------
+// Standard Disk Layout Items
+//---------------------------------------------------------------------
+#define DISK_BOOT_DISKB_START   0
+#define DISK_SUPERBLOCK_DISKB_START  1
+
+//---------------------------------------------------------------------
 // Function declarations for user traps defined in the assembly 
 // library are provided here.  User-level programs can use any of 
 // these functions, and any new traps need to have their declarations

@@ -5,11 +5,7 @@
 #ifndef  __dlxos_h__
 #define  __dlxos_h__
 
-#ifndef DLX_UINT32_DEFINED
-#define DLX_UINT32_DEFINED
-typedef unsigned int uint32;
-#endif
-
+#include "stdtypes.h"
 #include "misc.h"
 
 #define  DLX_PROCESS_QUANTUM  10000    // in microseconds

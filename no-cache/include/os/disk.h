@@ -1,6 +1,8 @@
 #ifndef __DISK_H__
 #define __DISK_H__
 
+#include "stdtypes.h"
+
 // Name of file which represents the "hard disk"
 #define DISK_FILENAME "/tmp/ece69507.img"
 
