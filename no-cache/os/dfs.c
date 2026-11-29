@@ -1,17 +1,18 @@
 #include "dfs_shared.h"
+#include "misc.h"
 #include "ostraps.h"
-#include "usertraps.h"
 #include "dlxos.h"
+#include "process.h"
 #include "traps.h"
-#include "queue.h"
 #include "disk.h"
+#include "queue.h"
 #include "dfs.h"
 #include "synch.h"
 #include "stdtypes.h"
 
 static dfs_inode inodes[DFS_MAX_INODES_ARR_SIZE]; // all inodes
 static dfs_superblock sb; // superblock
-static uint32 fbv[DFS_MAX_FBV_SIZE]; // Free block vector
+static uint8 fbv[DFS_MAX_FBV_BYTES]; // Free block vector
 
 static lock_t mutex_inodes;
 static lock_t mutex_fbv;
@@ -39,6 +40,8 @@ void DfsModuleInit() {
 // You essentially set the file system as invalid and then open
 // using DfsOpenFileSystem().
     DfsInvalidate();
+    mutex_inodes = LockCreate();
+    mutex_fbv = LockCreate();
     DfsOpenFileSystem();
 }
 
@@ -68,10 +71,38 @@ static int DfsWriteSuperblocks(const dfs_superblock *superblock) {
 }
 
 
-static int DfsBlockReadBytesRange(uint32 first_block, void *dest, uint32 num_bytes) {
+// Use the validated superblock geometry so mount can read the bitmap itself.
+static int DfsReadBlockFromDisk(uint32 blocknum, dfs_block *b) {
+    disk_block block;
+    const int disk_bytes = DiskBytesPerBlock();
+    uint32 disk_blocknum;
+    uint32 offset;
+
+    if (blocknum >= sb.num_blocks) {
+        return DFS_FAIL;
+    }
+
+    disk_blocknum = blocknum * (sb.block_size / disk_bytes);
+    for (offset = 0; offset < sb.block_size; offset += disk_bytes, disk_blocknum++) {
+        if (DiskReadBlock(disk_blocknum, &block) != disk_bytes) {
+            return DFS_FAIL;
+        }
+        bcopy(block.data, b->data + offset, disk_bytes);
+    }
+    return sb.block_size;
+}
+
+// Reads consecutive bytes from disk starting at first_block into dest.
+// Warning: Ignores whether block is valid or not
+static int DfsBlockReadBytesRangeFromDisk(uint32 first_block, void *dest, uint32 num_bytes) {
     dfs_block block;
     char *out = (char *)dest;
+    const uint32 block_count = CEIL_DIV(num_bytes, sb.block_size);
     uint32 offset;
+
+    if (first_block > sb.num_blocks || block_count > sb.num_blocks - first_block) {
+        return DFS_FAIL;
+    }
 
     for (offset = 0; offset < num_bytes; offset += sb.block_size) {
         const uint32 blocknum = first_block + offset / sb.block_size;
@@ -79,10 +110,39 @@ static int DfsBlockReadBytesRange(uint32 first_block, void *dest, uint32 num_byt
         const uint32 copy_size = remaining < sb.block_size
             ? remaining : sb.block_size;
 
-        if (DfsReadBlock(blocknum, &block) == DFS_FAIL) {
+        if (DfsReadBlockFromDisk(blocknum, &block) == DFS_FAIL) {
             return DFS_FAIL;
         }
         bcopy(block.data, out + offset, copy_size);
+    }
+
+    return DFS_SUCCESS;
+}
+
+static int DfsBlockWriteBytesRange(uint32 first_block, const void *src, uint32 num_bytes) {
+    dfs_block block;
+    const char *in = (const char *)src;
+    uint32 offset = 0;
+
+    if (num_bytes != 0 && (sb.block_size == 0 || sb.block_size > sizeof(block.data))) {
+        return DFS_FAIL;
+    }
+
+    while (offset < num_bytes) {
+        const uint32 blocknum = first_block + offset / sb.block_size;
+        const uint32 remaining = num_bytes - offset;
+        const uint32 copy_size = remaining < sb.block_size
+            ? remaining : sb.block_size;
+
+        // Preserve the bytes past the end of a partial final block.
+        if (copy_size < sb.block_size && DfsReadBlock(blocknum, &block) == DFS_FAIL) {
+            return DFS_FAIL;
+        }
+        bcopy((char *)(in + offset), block.data, copy_size);
+        if (DfsWriteBlock(blocknum, &block) == DFS_FAIL) {
+            return DFS_FAIL;
+        }
+        offset += copy_size;
     }
 
     return DFS_SUCCESS;
@@ -99,7 +159,7 @@ int DfsOpenFileSystem() {
 
 // Check that filesystem is not already open
     if (sb.valid) {
-        printf("DfsOpenFileSystem (%d) - Error: A valid file system is already open.\n", getpid());
+        printf("DfsOpenFileSystem (%d) - Error: A valid file system is already open.\n", GetCurrentPid());
         GracefulExit();
     }
 
@@ -116,6 +176,7 @@ int DfsOpenFileSystem() {
     if (!sb.valid) {
         return DFS_FAIL;
     }
+    DfsInvalidate();
 
 // All other blocks are sized by virtual block size:
 // Read inodes
@@ -123,20 +184,20 @@ int DfsOpenFileSystem() {
     {
         dfs_block block;
         const uint32 inode_bytes = sb.num_inodes * sizeof(dfs_inode);
-        const uint32 fbv_bytes = (sb.num_blocks + 7) / 8;
+        const uint32 fbv_bytes = CEIL_DIV(sb.num_blocks, 8);
 
-        if (sb.num_inodes > DFS_MAX_INODES_ARR_SIZE ||
+        if (sb.num_inodes > DFS_MAX_INODES_ARR_SIZE || fbv_bytes > sizeof(fbv) ||
             sb.block_size == 0 || sb.block_size > sizeof(block.data) ||
             sb.block_size % DiskBytesPerBlock() != 0 ||
             sb.num_blocks < 2 || sb.num_blocks > DiskSize() / sb.block_size) {
-            printf("DfsOpenFileSystem (%d) - Error: Disk not formatted correctly.\n", getpid());
-            sb.valid = 0;
+            printf("DfsOpenFileSystem (%d) - Error: Disk not formatted correctly.\n", GetCurrentPid());
             return DFS_FAIL;
         }
 
-        if (DfsBlockReadBytesRange(sb.inode_block, inodes, inode_bytes) == DFS_FAIL ||
-                DfsBlockReadBytesRange(sb.fbv_block, fbv, fbv_bytes) == DFS_FAIL) {
-            sb.valid = 0;
+        // Use ..FromDisk to bypass FBV check for if the block is allocated. This is needed because the
+        // FBV is not in memory yet
+        if (DfsBlockReadBytesRangeFromDisk(sb.inode_block, inodes, inode_bytes) == DFS_FAIL ||
+            DfsBlockReadBytesRangeFromDisk(sb.fbv_block, fbv, fbv_bytes) == DFS_FAIL) {
             return DFS_FAIL;
         }
     }
@@ -158,7 +219,15 @@ int DfsOpenFileSystem() {
 // version.
 //-------------------------------------------------------------------
 int DfsCloseFileSystem() {
-    if(DfsWriteSuperblocks(&sb) == DFS_FAIL) {
+    const uint32 fbv_bytes = CEIL_DIV(sb.num_blocks, 8);
+    const uint32 inode_bytes = sb.num_inodes * sizeof(dfs_inode);
+
+    if (!sb.valid) {
+        return DFS_FAIL;
+    }
+    if (DfsBlockWriteBytesRange(sb.fbv_block, fbv, fbv_bytes) == DFS_FAIL ||
+        DfsBlockWriteBytesRange(sb.inode_block, inodes, inode_bytes) == DFS_FAIL ||
+        DfsWriteSuperblocks(&sb) == DFS_FAIL) {
         return DFS_FAIL;
     }
     DfsInvalidate();
@@ -174,11 +243,30 @@ int DfsAllocateBlock() {
 // Check that file system has been validly loaded into memory
 // Find the first free block using the free block vector (FBV), mark it in use
 // Return handle to block
+    uint32 blocknum;
+    int result = DFS_FAIL;
+
     if (!sb.valid) {
         return DFS_FAIL;
     }
 
-    return DFS_SUCCESS;
+    LockHandleAcquire(mutex_fbv);
+    for (blocknum = 0; blocknum < sb.num_blocks; blocknum++) {
+        const uint32 byte_index = blocknum / 8;
+        const uint8 mask = 1u << (blocknum % 8);
+
+        if ((fbv[byte_index] & mask) == 0) {
+            fbv[byte_index] |= mask;
+            result = blocknum;
+            break;
+        }
+    }
+    LockHandleRelease(mutex_fbv);
+
+    if (result == DFS_FAIL) {
+        printf("DfsAllocateBlock (%d) - Error: No free block in FBV", GetCurrentPid());
+    }
+    return result;
 }
 
 
@@ -187,9 +275,38 @@ int DfsAllocateBlock() {
 //-----------------------------------------------------------------
 
 int DfsFreeBlock(uint32 blocknum) {
+    const uint32 byte_index = blocknum / 8;
+    const uint8 mask = 1u << (blocknum % 8);
 
+    if (!sb.valid) {
+        return DFS_FAIL;
+    }
+
+    if (blocknum > sb.num_blocks-1) {
+        return DFS_FAIL;
+    }
+
+    LockHandleAcquire(mutex_fbv);
+    fbv[byte_index] &= invert(mask);
+    LockHandleRelease(mutex_fbv);
+    return DFS_SUCCESS;
 }
 
+
+// Keep the bitmap locked on success so the block cannot be freed during I/O.
+static int DfsLockAcquireIfAllocated(lock_t mutex, uint32 blocknum) {
+    const uint8 mask = 1u << (blocknum % 8);
+
+    if (!sb.valid || blocknum >= sb.num_blocks ||
+        LockHandleAcquire(mutex) != SYNC_SUCCESS) {
+        return DFS_FAIL;
+    }
+    if ((fbv[blocknum / 8] & mask) == 0) {
+        LockHandleRelease(mutex);
+        return DFS_FAIL;
+    }
+    return DFS_SUCCESS;
+}
 
 //-----------------------------------------------------------------
 // DfsReadBlock reads an allocated DFS block from the disk
@@ -199,10 +316,15 @@ int DfsFreeBlock(uint32 blocknum) {
 //-----------------------------------------------------------------
 
 int DfsReadBlock(uint32 blocknum, dfs_block *b) {
+    int result;
 
-
+    if (b == NULL || DfsLockAcquireIfAllocated(mutex_fbv, blocknum) == DFS_FAIL) {
+        return DFS_FAIL;
+    }
+    result = DfsReadBlockFromDisk(blocknum, b);
+    LockHandleRelease(mutex_fbv);
+    return result;
 }
-
 
 //-----------------------------------------------------------------
 // DfsWriteBlock writes to an allocated DFS block on the disk
@@ -211,8 +333,26 @@ int DfsReadBlock(uint32 blocknum, dfs_block *b) {
 // on failure, and the number of bytes written on success.
 //-----------------------------------------------------------------
 
-int DfsWriteBlock(uint32 blocknum, dfs_block *b){
+int DfsWriteBlock(uint32 blocknum, dfs_block *b) {
+    disk_block block;
+    const int disk_bytes = DiskBytesPerBlock();
+    uint32 disk_blocknum;
+    uint32 offset;
 
+    if (b == NULL || DfsLockAcquireIfAllocated(mutex_fbv, blocknum) == DFS_FAIL) {
+        return DFS_FAIL;
+    }
+
+    disk_blocknum = blocknum * (sb.block_size / disk_bytes);
+    for (offset = 0; offset < sb.block_size; offset += disk_bytes, disk_blocknum++) {
+        bcopy(b->data + offset, block.data, disk_bytes);
+        if (DiskWriteBlock(disk_blocknum, &block) != disk_bytes) {
+            LockHandleRelease(mutex_fbv);
+            return DFS_FAIL;
+        }
+    }
+    LockHandleRelease(mutex_fbv);
+    return sb.block_size;
 }
 
 

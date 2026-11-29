@@ -88,14 +88,16 @@ int DiskWriteBlock (uint32 blocknum, disk_block *b) {
     // Open the hard disk file
     if ((fsfd = FsOpen(DISK_FILENAME, FS_MODE_RW)) < 0) {
         printf ("DiskWriteBlock: File system %s cannot be opened!\n", DISK_FILENAME);
+        RestoreIntrs(intrvals);
         return DISK_FAIL;
     }
 
     // Write data to virtual disk
-    FsSeek(fsfd, blocknum * DISK_BLOCKSIZE, FS_SEEK_SET);
-    if (FsWrite(fsfd, b->data, DISK_BLOCKSIZE) != DISK_BLOCKSIZE) {
+    if (FsSeek(fsfd, blocknum * DISK_BLOCKSIZE, FS_SEEK_SET) < 0 ||
+        FsWrite(fsfd, b->data, DISK_BLOCKSIZE) != DISK_BLOCKSIZE) {
         printf ("DiskWriteBlock: Block %d could not be written!\n", blocknum);
         FsClose (fsfd);
+        RestoreIntrs(intrvals);
         return DISK_FAIL;
     }
 
@@ -133,14 +135,16 @@ int DiskReadBlock (uint32 blocknum, disk_block *b) {
     // Open the hard disk file
     if ((fsfd = FsOpen(DISK_FILENAME, FS_MODE_READ)) < 0) {
         printf ("DiskReadBlock: File system %s cannot be opened!\n", DISK_FILENAME);
+        RestoreIntrs(intrvals);
         return DISK_FAIL;
     }
 
     // Read data from virtual disk
-    FsSeek(fsfd, blocknum * DISK_BLOCKSIZE, FS_SEEK_SET);
-    if (FsRead(fsfd, b->data, DISK_BLOCKSIZE) != DISK_BLOCKSIZE) {
+    if (FsSeek(fsfd, blocknum * DISK_BLOCKSIZE, FS_SEEK_SET) < 0 ||
+        FsRead(fsfd, b->data, DISK_BLOCKSIZE) != DISK_BLOCKSIZE) {
         printf ("DiskReadBlock: Block %d could not be read!\n", blocknum);
         FsClose (fsfd);
+        RestoreIntrs(intrvals);
         return DISK_FAIL;
     }
 

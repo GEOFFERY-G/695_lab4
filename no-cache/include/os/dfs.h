@@ -2,6 +2,9 @@
 #define __DFS_H__
 
 #include "dfs_shared.h"
+#include "disk.h"
+
+#define DFS_MAX_INODES_ARR_SIZE 256
 
 // WARN: Not sure if this is legal to assume. The handout says
 // "The DLXOS File System uses a configurable block size, with the
@@ -9,10 +12,8 @@
 // multiple of the physical block size." We don't really know that
 // physical block size is 256, so theoretically, we shouldn't know
 // this?
-#define DFS_MIN_BLOCKSIZE 512
-
-#define DFS_MAX_INODES_ARR_SIZE 256
-#define DFS_MAX_FBV_SIZE ((DFS_MAX_FILESYSTEM_SIZE/DFS_MIN_BLOCKSIZE) + sizeof(uint32)-1) / sizeof(uint32)
+// Use one physical block as the lower bound when sizing the array.
+#define DFS_MAX_FBV_BYTES ((DFS_MAX_FILESYSTEM_SIZE / DISK_BLOCKSIZE + 7) / 8)
 
 void DfsModuleInit();
 void DfsInvalidate();
