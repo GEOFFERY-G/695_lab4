@@ -29,6 +29,7 @@ typedef struct dfs_block {
 
 
 #define DFS_MAX_FILENAME_LENGTH 72 // 128 - 17 (size of inode w/o filename)
+#define DFS_INODE_DIRECT_BLOCK_AMT 10
 typedef struct dfs_inode {
     // STUDENT: put inode structure internals here
     // IMPORTANT: sizeof(dfs_inode) MUST return 128 in order to fit in enough
@@ -36,7 +37,7 @@ typedef struct dfs_inode {
     // adjust the maximumm length of the filename until the size of the overall inode
     // is 128 bytes.
     uint32 size;      // maximum byte written to file
-    uint32 blocks[10];
+    uint32 blocks[DFS_INODE_DIRECT_BLOCK_AMT];
     uint32 i_blocks;  // single indirect table (32 bptrs)
     uint32 ii_blocks; // double indirect table (32*32 = 1024 bptrs)
     uint8 valid;

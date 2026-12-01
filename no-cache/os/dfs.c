@@ -71,7 +71,10 @@ static int DfsWriteSuperblocks(const dfs_superblock *superblock) {
 }
 
 
-// Use the validated superblock geometry so mount can read the bitmap itself.
+// Reads directly from disk. DANGEROUS! Bypasses checking validity in FBV.
+//
+// Primarily needed in order to read in the intial FBV into memory
+// during DfsOpenFileSystem.
 static int DfsReadBlockFromDisk(uint32 blocknum, dfs_block *b) {
     disk_block block;
     const int disk_bytes = DiskBytesPerBlock();
@@ -88,6 +91,25 @@ static int DfsReadBlockFromDisk(uint32 blocknum, dfs_block *b) {
             return DFS_FAIL;
         }
         bcopy(block.data, b->data + offset, disk_bytes);
+    }
+    return sb.block_size;
+}
+
+// Writes block directly to disk. DANGEROUS! Bypasses checking validity in FBV.
+//
+// Primarily needed in order to zero block before it is given to
+// user during allocation.
+static int DfsWriteBlockToDisk(uint32 blocknum, dfs_block *b) {
+    disk_block block;
+    const int disk_bytes = DiskBytesPerBlock();
+    uint32 disk_blocknum = blocknum * (sb.block_size / disk_bytes);
+    uint32 offset;
+
+    for (offset = 0; offset < sb.block_size; offset += disk_bytes, disk_blocknum++) {
+        bcopy(b->data + offset, block.data, disk_bytes);
+        if (DiskWriteBlock(disk_blocknum, &block) != disk_bytes) {
+            return DFS_FAIL;
+        }
     }
     return sb.block_size;
 }
@@ -237,7 +259,7 @@ int DfsCloseFileSystem() {
 
 //-----------------------------------------------------------------
 // DfsAllocateBlock allocates a DFS block for use. Remember to use
-// locks where necessary.
+// locks where necessary. The block is zeroed before it is marked in use.
 //-----------------------------------------------------------------
 int DfsAllocateBlock() {
 // Check that file system has been validly loaded into memory
@@ -246,24 +268,28 @@ int DfsAllocateBlock() {
     uint32 blocknum;
     int result = DFS_FAIL;
 
-    if (!sb.valid) {
+    if (!sb.valid || LockHandleAcquire(mutex_fbv) != SYNC_SUCCESS) {
         return DFS_FAIL;
     }
 
-    LockHandleAcquire(mutex_fbv);
     for (blocknum = 0; blocknum < sb.num_blocks; blocknum++) {
         const uint32 byte_index = blocknum / 8;
         const uint8 mask = 1u << (blocknum % 8);
 
         if ((fbv[byte_index] & mask) == 0) {
-            fbv[byte_index] |= mask;
-            result = blocknum;
+            dfs_block zero;
+
+            bzero(zero.data, sb.block_size);
+            if (DfsWriteBlockToDisk(blocknum, &zero) != DFS_FAIL) {
+                fbv[byte_index] |= mask;
+                result = blocknum;
+            }
             break;
         }
     }
     LockHandleRelease(mutex_fbv);
 
-    if (result == DFS_FAIL) {
+    if (blocknum == sb.num_blocks) {
         printf("DfsAllocateBlock (%d) - Error: No free block in FBV", GetCurrentPid());
     }
     return result;
@@ -334,31 +360,35 @@ int DfsReadBlock(uint32 blocknum, dfs_block *b) {
 //-----------------------------------------------------------------
 
 int DfsWriteBlock(uint32 blocknum, dfs_block *b) {
-    disk_block block;
-    const int disk_bytes = DiskBytesPerBlock();
-    uint32 disk_blocknum;
-    uint32 offset;
+    int result;
 
     if (b == NULL || DfsLockAcquireIfAllocated(mutex_fbv, blocknum) == DFS_FAIL) {
         return DFS_FAIL;
     }
 
-    disk_blocknum = blocknum * (sb.block_size / disk_bytes);
-    for (offset = 0; offset < sb.block_size; offset += disk_bytes, disk_blocknum++) {
-        bcopy(b->data + offset, block.data, disk_bytes);
-        if (DiskWriteBlock(disk_blocknum, &block) != disk_bytes) {
-            LockHandleRelease(mutex_fbv);
-            return DFS_FAIL;
-        }
-    }
+    result = DfsWriteBlockToDisk(blocknum, b);
     LockHandleRelease(mutex_fbv);
-    return sb.block_size;
+    return result;
 }
 
 
 ////////////////////////////////////////////////////////////////////////////////
 // Inode-based functions
 ////////////////////////////////////////////////////////////////////////////////
+
+// The caller must hold mutex_inodes and pass a validated filename length.
+static int DfsInodeFilenameExistsLocked(const char *filename, int length) {
+    uint32 i;
+    for (i = 0; i < sb.num_inodes; i++) {
+        if (inodes[i].valid &&
+            dstrncmp(inodes[i].filename, filename, length) == 0 &&
+            inodes[i].filename[length] == '\0'
+        ) {
+            return i;
+        }
+    }
+    return DFS_FAIL;
+}
 
 //-----------------------------------------------------------------
 // DfsInodeFilenameExists looks through all the inuse inodes for
@@ -367,7 +397,20 @@ int DfsWriteBlock(uint32 blocknum, dfs_block *b) {
 //-----------------------------------------------------------------
 
 int DfsInodeFilenameExists(char *filename) {
+    int length;
+    int handle;
 
+    if (!sb.valid || filename == NULL) {
+        return DFS_FAIL;
+    }
+    length = dstrlen(filename);
+    if (length >= DFS_MAX_FILENAME_LENGTH || LockHandleAcquire(mutex_inodes) != SYNC_SUCCESS) {
+        return DFS_FAIL;
+    }
+
+    handle = DfsInodeFilenameExistsLocked(filename, length);
+    LockHandleRelease(mutex_inodes);
+    return handle;
 }
 
 
@@ -380,20 +423,190 @@ int DfsInodeFilenameExists(char *filename) {
 //-----------------------------------------------------------------
 
 int DfsInodeOpen(char *filename) {
+    uint32 i;
+    int length;
+    int handle;
 
+    if (!sb.valid || filename == NULL) {
+        return DFS_FAIL;
+    }
+    length = dstrlen(filename);
+    if (length >= DFS_MAX_FILENAME_LENGTH || LockHandleAcquire(mutex_inodes) != SYNC_SUCCESS) {
+        return DFS_FAIL;
+    }
+
+    handle = DfsInodeFilenameExistsLocked(filename, length);
+    if (handle != DFS_FAIL) {
+        LockHandleRelease(mutex_inodes);
+        return handle;
+    }
+
+    for (i = 0; i < sb.num_inodes; i++) {
+        if (!inodes[i].valid) {
+            bzero((char *)&inodes[i], sizeof(inodes[i]));
+            dstrcpy(inodes[i].filename, filename);
+            inodes[i].valid = 1;
+            handle = i;
+            break;
+        }
+    }
+    LockHandleRelease(mutex_inodes);
+    return handle;
 }
 
+
+// Holds blocks that need to be invalidated when deleting a inode.
+// Protected by mutex_inodes. Too big for the kernel stack.
+static uint8 inode_delete_blocks[DFS_MAX_FBV_BYTES];
+
+// Adds blocknum to inode_delete_blocks to mark it for deletion by DfsCommitInodeDeleteLocked.
+// The caller holds mutex_inodes while collecting blocks for deletion.
+static int DfsCollectDeleteBlockLocked(uint32 blocknum) {
+    uint32 byte_index;
+    uint8 mask;
+
+    if (blocknum == 0) {
+        return DFS_SUCCESS;
+    }
+    if (blocknum >= sb.num_blocks) {
+        return DFS_FAIL;
+    }
+
+    byte_index = blocknum / 8;
+    mask = 1u << (blocknum % 8);
+
+    if (inode_delete_blocks[byte_index] & mask) {
+        // Inode shouldn't map same block twice. This is harmless for this
+        // function, the block would be freed either way, but it is a good
+        // way to catch bugs.
+        return DFS_FAIL;
+    }
+    inode_delete_blocks[byte_index] |= mask;
+    return DFS_SUCCESS;
+}
+
+// Walks down mapping tree with head = blocknum and adds blocks to inode_delete_blocks
+// for deletion by DfsCommitInodeDeleteLocked.
+// level=1 -> Single Indirect ... level=n -> nth Indirect
+// The caller holds mutex_inodes.
+static int DfsCollectIndirectDeleteBlocksLocked(uint32 blocknum, int level) {
+    dfs_block table;
+    uint32 offset;
+
+    if (blocknum == 0) {
+        return DFS_SUCCESS;
+    }
+    if (DfsReadBlock(blocknum, &table) == DFS_FAIL) {
+        return DFS_FAIL;
+    }
+
+    // Collect children (and children of children...) for deletion
+    for (offset = 0; offset < sb.block_size; offset += sizeof(uint32)) {
+        uint32 child;
+        int result;
+
+        bcopy(table.data + offset, (char *)&child, sizeof(child));
+        if (level == 1) {
+            result = DfsCollectDeleteBlockLocked(child);
+        } else {
+            result = DfsCollectIndirectDeleteBlocksLocked(child, level - 1);
+        }
+        if (result == DFS_FAIL) {
+            return DFS_FAIL;
+        }
+    }
+
+    // Mark parent block for deletion
+    return DfsCollectDeleteBlockLocked(blocknum);
+}
+
+// Delete blocks marked by inode_delete_blocks.
+//
+// Deletion Steps:
+// 1. Invalidate blocks in FBV
+// 2. Clear inode
+//
+// The caller holds mutex_inodes. Use the same lock order as the block reads.
+static int DfsCommitInodeDeleteLocked(dfs_inode *inode, uint32 fbv_bytes) {
+    uint32 i;
+    int result = DFS_FAIL;
+
+    if (sb.valid) {
+        return DFS_FAIL;
+    }
+
+    if (LockHandleAcquire(mutex_fbv) != SYNC_SUCCESS) {
+        return DFS_FAIL;
+    }
+
+    for (i = 0; i < fbv_bytes; i++) {
+        if ((fbv[i] & inode_delete_blocks[i]) != inode_delete_blocks[i]) {
+            goto done;
+        }
+    }
+
+    // Remove from FBV
+    for (i = 0; i < fbv_bytes; i++) {
+        fbv[i] &= invert(inode_delete_blocks[i]);
+    }
+    bzero((char *)inode, sizeof(*inode));
+    result = DFS_SUCCESS;
+
+done:
+    LockHandleRelease(mutex_fbv);
+    return result;
+}
 
 //-----------------------------------------------------------------
 // DfsInodeDelete de-allocates any data blocks used by this inode,
 // including the indirect addressing block if necessary, then mark
 // the inode as no longer in use. Use locks when modifying the
-// "inuse" flag in an inode.Return DFS_FAIL on failure, and
+// "valid" flag in an inode.Return DFS_FAIL on failure, and
 // DFS_SUCCESS on success.
 //-----------------------------------------------------------------
 
 int DfsInodeDelete(uint32 handle) {
+    uint32 i;
+    uint32 fbv_bytes;
+    dfs_inode *inode;
+    int result = DFS_FAIL;
 
+    if (!sb.valid || LockHandleAcquire(mutex_inodes) != SYNC_SUCCESS) {
+        return DFS_FAIL;
+    }
+    if (!sb.valid || handle >= sb.num_inodes) {
+        goto done;
+    }
+
+    inode = &inodes[handle];
+    if (!inode->valid) {
+        result = DFS_SUCCESS;
+        goto done;
+    }
+
+    fbv_bytes = CEIL_DIV(sb.num_blocks, 8); // size of fbv
+
+    // inode_delete_blocks stores all the blocks that need to be invalidated.
+    // You need to wait until after all blocks are known before invalidating
+    // in case there is a failure.
+    bzero((char *)inode_delete_blocks, fbv_bytes);
+    for (i = 0; i < DFS_INODE_DIRECT_BLOCK_AMT; i++) {
+        if (DfsCollectDeleteBlockLocked(inode->blocks[i]) == DFS_FAIL) {
+            goto done;
+        }
+    }
+    if (DfsCollectIndirectDeleteBlocksLocked(inode->i_blocks, 1) == DFS_FAIL ||
+        DfsCollectIndirectDeleteBlocksLocked(inode->ii_blocks, 2) == DFS_FAIL) {
+        goto done;
+    }
+
+    // Once all blocks that need to be invalidated are known (stored in
+    // inode_delete_blocks) go ahead and invalidate all of them.
+    result = DfsCommitInodeDeleteLocked(inode, fbv_bytes);
+
+done:
+    LockHandleRelease(mutex_inodes);
+    return result;
 }
 
 
@@ -431,7 +644,10 @@ int DfsInodeWriteBytes(uint32 handle, void *mem, int start_byte, int num_bytes) 
 //-----------------------------------------------------------------
 
 int DfsInodeFilesize(uint32 handle) {
-
+    if (handle >= sb.num_inodes) {
+        return DFS_FAIL;
+    }
+    return inodes[handle].size;
 }
 
 
