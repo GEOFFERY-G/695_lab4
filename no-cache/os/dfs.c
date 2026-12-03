@@ -529,7 +529,7 @@ static int DfsCommitInodeDeleteLocked(dfs_inode *inode, uint32 fbv_bytes) {
     uint32 i;
     int result = DFS_FAIL;
 
-    if (sb.valid) {
+    if (!sb.valid) {
         return DFS_FAIL;
     }
 
