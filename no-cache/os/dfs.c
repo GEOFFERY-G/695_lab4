@@ -129,8 +129,7 @@ static int DfsBlockReadBytesRangeFromDisk(uint32 first_block, void *dest, uint32
     for (offset = 0; offset < num_bytes; offset += sb.block_size) {
         const uint32 blocknum = first_block + offset / sb.block_size;
         const uint32 remaining = num_bytes - offset;
-        const uint32 copy_size = remaining < sb.block_size
-            ? remaining : sb.block_size;
+        const uint32 copy_size = min(remaining, sb.block_size);
 
         if (DfsReadBlockFromDisk(blocknum, &block) == DFS_FAIL) {
             return DFS_FAIL;
@@ -153,8 +152,7 @@ static int DfsBlockWriteBytesRange(uint32 first_block, const void *src, uint32 n
     while (offset < num_bytes) {
         const uint32 blocknum = first_block + offset / sb.block_size;
         const uint32 remaining = num_bytes - offset;
-        const uint32 copy_size = remaining < sb.block_size
-            ? remaining : sb.block_size;
+        const uint32 copy_size = min(remaining, sb.block_size);
 
         // Preserve the bytes past the end of a partial final block.
         if (copy_size < sb.block_size && DfsReadBlock(blocknum, &block) == DFS_FAIL) {
@@ -610,6 +608,22 @@ done:
 }
 
 
+// On success, the caller must release the supplied inode lock.
+static dfs_inode *DfsAcquireLockIfValidInode(lock_t mutex, uint32 handle) {
+    if (!sb.valid || LockHandleAcquire(mutex) != SYNC_SUCCESS) {
+        return NULL;
+    }
+    if (!sb.valid || handle >= sb.num_inodes || !inodes[handle].valid) {
+        LockHandleRelease(mutex);
+        return NULL;
+    }
+    return &inodes[handle];
+}
+
+static int DfsInodeAllocateVirtualBlockLocked(dfs_inode *inode, uint32 virtual_blocknum);
+static int DfsInodeLookupVirtualBlockLocked(const dfs_inode *inode, uint32 virtual_blocknum);
+
+
 //-----------------------------------------------------------------
 // DfsInodeReadBytes reads num_bytes from the file represented by
 // the inode handle, starting at virtual byte start_byte, copying
@@ -618,6 +632,51 @@ done:
 //-----------------------------------------------------------------
 
 int DfsInodeReadBytes(uint32 handle, void *mem, int start_byte, int num_bytes) {
+    dfs_inode *inode;
+    dfs_block block;
+    char *out = (char *)mem;
+    uint32 position;
+    uint32 remaining;
+    int result = DFS_FAIL;
+
+    if (start_byte < 0 || num_bytes < 0 || (num_bytes > 0 && mem == NULL)) {
+        return DFS_FAIL;
+    }
+    inode = DfsAcquireLockIfValidInode(mutex_inodes, handle);
+    if (inode == NULL) {
+        return DFS_FAIL;
+    }
+
+    position = start_byte;
+    if (position >= inode->size) {
+        result = 0;
+        goto done;
+    }
+    remaining = min(inode->size - position, num_bytes);
+
+    while (remaining > 0) {
+        uint32 offset = position % sb.block_size;
+        uint32 count = min(sb.block_size - offset, remaining);
+        int blocknum = DfsInodeLookupVirtualBlockLocked(inode, position / sb.block_size);
+
+        if (blocknum == 0) {
+            // A seek followed by a write can leave unmapped blocks before EOF.
+            bzero(out, count);
+        } else {
+            if (blocknum == DFS_FAIL || DfsReadBlock(blocknum, &block) == DFS_FAIL) {
+                goto done;
+            }
+            bcopy(block.data + offset, out, count);
+        }
+        out += count;
+        position += count;
+        remaining -= count;
+    }
+    result = position - (uint32)start_byte;
+
+done:
+    LockHandleRelease(mutex_inodes);
+    return result;
 }
 
 
@@ -631,8 +690,75 @@ int DfsInodeReadBytes(uint32 handle, void *mem, int start_byte, int num_bytes) {
 //-----------------------------------------------------------------
 
 int DfsInodeWriteBytes(uint32 handle, void *mem, int start_byte, int num_bytes) {
+    dfs_inode *inode;
+    dfs_block block;
+    char *src = (char *)mem;
+    uint32 position;
+    uint32 remaining;
+    uint32 entries_per_table;
+    uint32 max_bytes;
+    int result = DFS_FAIL;
 
+    if (start_byte < 0 || num_bytes < 0 || (num_bytes > 0 && mem == NULL)) {
+        return DFS_FAIL;
+    }
+    inode = DfsAcquireLockIfValidInode(mutex_inodes, handle);
+    if (inode == NULL) {
+        return DFS_FAIL;
+    }
 
+    if (num_bytes == 0) {
+        result = 0;
+        goto done;
+    }
+    position = start_byte;
+    remaining = num_bytes;
+    entries_per_table = sb.block_size / sizeof(uint32);
+    max_bytes = sb.block_size *
+        (DFS_INODE_DIRECT_BLOCK_AMT + entries_per_table + entries_per_table * entries_per_table);
+    if (position + remaining > max_bytes) {
+        goto done;
+    }
+
+    while (remaining > 0) {
+        uint32 virtual_blocknum = position / sb.block_size;
+        uint32 offset = position % sb.block_size;
+        uint32 count = min(sb.block_size - offset, remaining);
+        int blocknum = DfsInodeLookupVirtualBlockLocked(inode, virtual_blocknum);
+
+        if (blocknum == DFS_FAIL) {
+            goto done;
+        }
+        if (blocknum == 0) {
+            blocknum = DfsInodeAllocateVirtualBlockLocked(inode, virtual_blocknum);
+            if (blocknum == DFS_FAIL) {
+                goto done;
+            }
+            if (count < sb.block_size) {
+                // DfsAllocateBlock already initialized the new block to zero.
+                bzero(block.data, sb.block_size);
+            }
+        } else if (count < sb.block_size && DfsReadBlock(blocknum, &block) == DFS_FAIL) {
+            goto done;
+        }
+        bcopy(src, block.data + offset, count);
+        if (DfsWriteBlock(blocknum, &block) == DFS_FAIL) {
+            goto done;
+        }
+
+        src += count;
+        position += count;
+        remaining -= count;
+        // A later block can fail after this part of the write succeeds.
+        if (position > inode->size) {
+            inode->size = position;
+        }
+    }
+    result = num_bytes;
+
+done:
+    LockHandleRelease(mutex_inodes);
+    return result;
 }
 
 
@@ -752,29 +878,12 @@ fail:
     return DFS_FAIL;
 }
 
-//-----------------------------------------------------------------
-// DfsInodeAllocateVirtualBlock allocates a new filesystem block
-// for the given inode, storing its blocknumber at index
-// virtual_blocknumber in the translation table. If the
-// virtual_blocknumber resides in the indirect address space, and
-// there is not an allocated indirect addressing table, allocate it.
-// Return DFS_FAIL on failure, and the newly allocated file system
-// block number on success.
-//-----------------------------------------------------------------
-int DfsInodeAllocateVirtualBlock(uint32 handle, uint32 virtual_blocknum) {
+// The caller holds mutex_inodes.
+static int DfsInodeAllocateVirtualBlockLocked(dfs_inode *inode, uint32 virtual_blocknum) {
     int result = DFS_FAIL;
-    dfs_inode *inode;
     uint32 entries_per_table;
     uint32 index;
     uint32 slots[2];
-
-    if (!sb.valid || LockHandleAcquire(mutex_inodes) != SYNC_SUCCESS) {
-        return DFS_FAIL;
-    }
-    if (!sb.valid || handle >= sb.num_inodes || !inodes[handle].valid) {
-        goto done;
-    }
-    inode = &inodes[handle];
 
     if (virtual_blocknum < DFS_INODE_DIRECT_BLOCK_AMT) {
         // Direct block mapping
@@ -784,7 +893,7 @@ int DfsInodeAllocateVirtualBlock(uint32 handle, uint32 virtual_blocknum) {
                 inode->blocks[virtual_blocknum] = result;
             }
         }
-        goto done;
+        return result;
     }
 
     entries_per_table = sb.block_size / sizeof(uint32);
@@ -801,11 +910,82 @@ int DfsInodeAllocateVirtualBlock(uint32 handle, uint32 virtual_blocknum) {
         }
     }
 
-done:
+    return result;
+}
+
+
+//-----------------------------------------------------------------
+// DfsInodeAllocateVirtualBlock allocates and maps a new data block,
+// allocating indirect tables as needed. Returns the block number
+// on success or DFS_FAIL on failure.
+//-----------------------------------------------------------------
+int DfsInodeAllocateVirtualBlock(uint32 handle, uint32 virtual_blocknum) {
+    dfs_inode *inode = DfsAcquireLockIfValidInode(mutex_inodes, handle);
+    int result;
+
+    if (inode == NULL) {
+        return DFS_FAIL;
+    }
+    result = DfsInodeAllocateVirtualBlockLocked(inode, virtual_blocknum);
     LockHandleRelease(mutex_inodes);
     return result;
 }
 
+
+// The caller holds mutex_inodes. Zero denotes an unmapped virtual block.
+static int DfsInodeLookupVirtualBlockLocked(const dfs_inode *inode, uint32 virtual_blocknum) {
+    dfs_block table;
+    uint32 blocknum;
+    uint32 entries_per_table;
+    uint32 index;
+    uint32 slots[2];
+    int depth = 0;
+    int level;
+
+    if (virtual_blocknum < DFS_INODE_DIRECT_BLOCK_AMT) {
+        // Direct block mapping
+        blocknum = inode->blocks[virtual_blocknum];
+    } else {
+        entries_per_table = sb.block_size / sizeof(uint32);
+        index = virtual_blocknum - DFS_INODE_DIRECT_BLOCK_AMT;
+        if (index < entries_per_table) {
+            // Single Indirect
+            blocknum = inode->i_blocks;
+            slots[0] = index;
+            depth = 1;
+        } else {
+            // Double Indirect
+            index -= entries_per_table;
+            if (index >= entries_per_table * entries_per_table) {
+                return DFS_FAIL;
+            }
+            blocknum = inode->ii_blocks;
+            slots[0] = index / entries_per_table;
+            slots[1] = index % entries_per_table;
+            depth = 2;
+        }
+    }
+
+    // Each indirect table supplies the block number for the next level.
+    for (level = 0; level < depth; level++) {
+        if (blocknum == 0) {
+            return 0;
+        }
+        if (DfsReadBlock(blocknum, &table) == DFS_FAIL) {
+            return DFS_FAIL;
+        }
+        bcopy(table.data + slots[level] * sizeof(blocknum), (char *)&blocknum,
+              sizeof(blocknum));
+    }
+
+    if (blocknum != 0) {
+        if (DfsLockAcquireIfAllocated(mutex_fbv, blocknum) == DFS_FAIL) {
+            return DFS_FAIL;
+        }
+        LockHandleRelease(mutex_fbv);
+    }
+    return blocknum;
+}
 
 
 //-----------------------------------------------------------------
@@ -813,7 +993,14 @@ done:
 // virtual_blocknum to the corresponding file system block using
 // the inode identified by handle. Return DFS_FAIL on failure.
 //-----------------------------------------------------------------
-
 int DfsInodeTranslateVirtualToFilesys(uint32 handle, uint32 virtual_blocknum) {
+    dfs_inode *inode = DfsAcquireLockIfValidInode(mutex_inodes, handle);
+    int blocknum;
 
+    if (inode == NULL) {
+        return DFS_FAIL;
+    }
+    blocknum = DfsInodeLookupVirtualBlockLocked(inode, virtual_blocknum);
+    LockHandleRelease(mutex_inodes);
+    return blocknum == 0 ? DFS_FAIL : blocknum;
 }
