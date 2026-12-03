@@ -618,7 +618,6 @@ done:
 //-----------------------------------------------------------------
 
 int DfsInodeReadBytes(uint32 handle, void *mem, int start_byte, int num_bytes) {
-
 }
 
 
@@ -651,6 +650,108 @@ int DfsInodeFilesize(uint32 handle) {
 }
 
 
+// The caller holds mutex_inodes. slots[0] selects an entry in the root table.
+// depth is the number of indirect tables on the path to the data block.
+static int DfsInodeAllocateIndirectBlockLocked(uint32 *root, const uint32 *slots,
+                                              int depth) {
+    dfs_block table;
+    uint32 existing_table = *root;
+    uint32 new_path[3] = {0}; // Up to two tables, with the data block at index depth.
+    uint32 slot_offset;
+    uint32 block_to_link;
+    uint32 stored_block;
+    int existing_level;
+    int first_missing_level;
+    int level;
+    int data_block;
+    int blocknum;
+
+
+    // Level 0 = table stored inside inode
+    // Level 1 = ...
+    // 1. Find the existing table with an empty entry, if there is a root.
+    for (existing_level = 0; existing_table != 0; existing_level++) {
+        uint32 child;
+
+        if (DfsReadBlock(existing_table, &table) == DFS_FAIL) {
+            return DFS_FAIL;
+        }
+        slot_offset = slots[existing_level] * sizeof(child);
+        bcopy(table.data + slot_offset, (char *)&child, sizeof(child));
+        if (child == 0) {
+            break;
+        }
+        if (existing_level == depth - 1) {
+            // data block is already valid
+            return DFS_FAIL;
+        }
+        existing_table = child;
+    }
+    first_missing_level = (existing_table == 0) ? 0 : existing_level + 1;
+
+    // 2. Allocate the data block and the missing tables before writing any links.
+    data_block = DfsAllocateBlock();
+    if (data_block == DFS_FAIL) {
+        return DFS_FAIL;
+    }
+    new_path[depth] = data_block;
+
+    for (level = first_missing_level; level < depth; level++) {
+        blocknum = DfsAllocateBlock();
+        if (blocknum == DFS_FAIL) {
+            goto fail;
+        }
+        new_path[level] = blocknum;
+    }
+
+    // Each new table points to the next block on the still-detached path.
+    for (level = first_missing_level; level < depth; level++) {
+        slot_offset = slots[level] * sizeof(uint32);
+        bzero(table.data, sb.block_size);
+        bcopy((char *)&new_path[level + 1], table.data + slot_offset, sizeof(uint32));
+        if (DfsWriteBlock(new_path[level], &table) == DFS_FAIL) {
+            goto fail;
+        }
+    }
+
+    // 3. Publish the first new block through the inode or the existing table.
+    block_to_link = new_path[first_missing_level];
+    if (existing_table == 0) {
+        *root = block_to_link;
+        return data_block;
+    }
+
+    // Writing new tables reused the buffer. Reload the existing table if needed.
+    if (first_missing_level < depth && DfsReadBlock(existing_table, &table) == DFS_FAIL) {
+        goto fail;
+    }
+    slot_offset = slots[existing_level] * sizeof(block_to_link);
+    bcopy((char *)&block_to_link, table.data + slot_offset, sizeof(block_to_link));
+    if (DfsWriteBlock(existing_table, &table) != DFS_FAIL) {
+        return data_block;
+    }
+
+    // 4. A write can fail after the slot reached disk. Read it back before freeing.
+    if (DfsReadBlock(existing_table, &table) == DFS_FAIL) {
+        return DFS_FAIL;
+    }
+    bcopy(table.data + slot_offset, (char *)&stored_block, sizeof(stored_block));
+    if (stored_block == block_to_link) {
+        return data_block;
+    }
+    if (stored_block != 0) {
+        return DFS_FAIL;
+    }
+
+fail:
+    for (level = first_missing_level; level <= depth; level++) {
+        if (new_path[level] != 0) {
+            DfsFreeBlock(new_path[level]);
+        }
+    }
+    return DFS_FAIL;
+}
+
 //-----------------------------------------------------------------
 // DfsInodeAllocateVirtualBlock allocates a new filesystem block
 // for the given inode, storing its blocknumber at index
@@ -660,10 +761,49 @@ int DfsInodeFilesize(uint32 handle) {
 // Return DFS_FAIL on failure, and the newly allocated file system
 // block number on success.
 //-----------------------------------------------------------------
-
 int DfsInodeAllocateVirtualBlock(uint32 handle, uint32 virtual_blocknum) {
+    int result = DFS_FAIL;
+    dfs_inode *inode;
+    uint32 entries_per_table;
+    uint32 index;
+    uint32 slots[2];
 
+    if (!sb.valid || LockHandleAcquire(mutex_inodes) != SYNC_SUCCESS) {
+        return DFS_FAIL;
+    }
+    if (!sb.valid || handle >= sb.num_inodes || !inodes[handle].valid) {
+        goto done;
+    }
+    inode = &inodes[handle];
 
+    if (virtual_blocknum < DFS_INODE_DIRECT_BLOCK_AMT) {
+        // Direct block mapping
+        if (inode->blocks[virtual_blocknum] == 0) {
+            result = DfsAllocateBlock();
+            if (result != DFS_FAIL) {
+                inode->blocks[virtual_blocknum] = result;
+            }
+        }
+        goto done;
+    }
+
+    entries_per_table = sb.block_size / sizeof(uint32);
+    index = virtual_blocknum - DFS_INODE_DIRECT_BLOCK_AMT;
+    if (index < entries_per_table) {
+        slots[0] = index; // index into first indirect table
+        result = DfsInodeAllocateIndirectBlockLocked(&inode->i_blocks, slots, 1);
+    } else {
+        index -= entries_per_table;
+        if (index < entries_per_table * entries_per_table) {
+            slots[0] = index / entries_per_table; // index into first indirect table
+            slots[1] = index % entries_per_table; // index into second indirect table
+            result = DfsInodeAllocateIndirectBlockLocked(&inode->ii_blocks, slots, 2);
+        }
+    }
+
+done:
+    LockHandleRelease(mutex_inodes);
+    return result;
 }
 
 
