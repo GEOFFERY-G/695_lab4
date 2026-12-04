@@ -1,3 +1,6 @@
+Makefile.depend
+
+
 # Prerequisites
 *.d
 
@@ -53,3 +56,5 @@ dkms.conf
 
 # debug information files
 *.dwo
+/no-cache/apps/example/makeprocs/Makefile.depend
+/no-cache/os/work

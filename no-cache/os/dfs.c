@@ -394,7 +394,7 @@ static int DfsInodeFilenameExistsLocked(const char *filename, int length) {
 // of the inode. If it is not found, return DFS_FAIL.
 //-----------------------------------------------------------------
 
-int DfsInodeFilenameExists(char *filename) {
+int DfsInodeFilenameExists(const char *filename) {
     int length;
     int handle;
 
@@ -420,7 +420,7 @@ int DfsInodeFilenameExists(char *filename) {
 // Remember to use locks whenever you allocate a new inode.
 //-----------------------------------------------------------------
 
-int DfsInodeOpen(char *filename) {
+int DfsInodeOpen(const char *filename) {
     uint32 i;
     int length;
     int handle;
@@ -769,7 +769,7 @@ done:
 //-----------------------------------------------------------------
 
 int DfsInodeFilesize(uint32 handle) {
-    if (handle >= sb.num_inodes) {
+    if (handle >= sb.num_inodes || !inodes[handle].valid) {
         return DFS_FAIL;
     }
     return inodes[handle].size;

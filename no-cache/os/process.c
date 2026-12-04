@@ -14,6 +14,7 @@
 #include "synch.h"
 #include "memory.h"
 #include "filesys.h"
+#include "files.h"
 #include "clock.h"
 #include "traps.h"
 #include "dfs.h"
@@ -838,6 +839,7 @@ void main (int argc, char *argv[])
     FsClose (i);
 
     DfsModuleInit();
+    FileModuleInit();
     dbprintf ('i', "After initializing dfs filesystem.\n");
 
     // Setup command line arguments

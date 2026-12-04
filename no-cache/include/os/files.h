@@ -4,9 +4,10 @@
 #include "dfs.h"
 #include "files_shared.h"
 
-//#define FILE_MAX_OPEN_FILES 15
+#define FILE_MAX_OPEN_FILES 15
 
-int FileOpen(char *filename, char *mode);
+void FileModuleInit(void);
+int FileOpen(const char *filename, const char *mode);
 int FileClose(int handle);
 int FileRead(int handle, void *mem, int num_bytes);
 int FileWrite(int handle, void *mem, int num_bytes);

@@ -136,13 +136,13 @@ dmindex (const char *s, const char *match)
 const char*
 dindex (const char *s, int c)
 {
-        while (*s != '\0') {
-    if (*s == c) {
+    while (*s != '\0') {
+        if (*s == c) {
             return (s);
-    }
-    s++;
         }
-        return ((char *)0);
+        s++;
+    }
+    return ((char *)0);
 }
 
 //----------------------------------------------------------------------

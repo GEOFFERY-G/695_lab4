@@ -35,51 +35,34 @@ void GracefulExit() {
 // file functions on the system
 //----------------------------------------------------------------------
 
-// file_open(char *filename, char *mode)
-int TrapFileOpenHandler(uint32 *trapArgs, int sysMode) {
-    char filename[FILE_MAX_FILENAME_LENGTH];
-    char *user_filename = NULL;
-    char mode[10];
-    char *user_mode = NULL;
+static int CopyFileOpenString(char *dst, int capacity, char *user_src) {
     int i;
 
-    // If we're not in system mode, we need to copy everything from the
-    // user-space virtual address to the kernel space address
-    if (!sysMode) {
-        // Get the arguments themselves into system space
-        // Argument 0: userland pointer to filename string
-        MemoryCopyUserToSystem (currentPCB, (trapArgs+0), &user_filename, sizeof(uint32));
-        // Argument 1: userland pointer to mode string
-        MemoryCopyUserToSystem (currentPCB, (trapArgs+1), &user_mode, sizeof(uint32));
-
-        // Now copy userland filename string into our filename buffer
-        for(i=0; i<FILE_MAX_FILENAME_LENGTH; i++) {
-            MemoryCopyUserToSystem(currentPCB, (user_filename+i), &(filename[i]), sizeof(char));
-            // Check for end of user-space string
-            if (filename[i] == '\0') break;
+    if (user_src == NULL) return FILE_FAIL;
+    for (i = 0; i < capacity; i++) {
+        if (MemoryCopyUserToSystem(currentPCB, user_src + i, dst + i, 1) != 1) {
+            return FILE_FAIL;
         }
-        if (i == FILE_MAX_FILENAME_LENGTH) {
-            printf("TrapFileOpenHandler: length of filename longer than allowed!\n");
-            GracefulExit();
-        }
-        dbprintf('F', "TrapFileOpenHandler: just parsed filename (%s) from trapArgs\n", filename);
- 
-        // Now copy userland mode string into our filename buffer
-        for(i=0; i<10; i++) {
-            MemoryCopyUserToSystem(currentPCB, (user_mode+i), &(mode[i]), sizeof(char));
-            // Check for end of user-space string
-            if (mode[i] == '\0') break;
-        }
-        if (i == 10) {
-            printf("TrapFileOpenHandler: length of mode longer than allowed!\n");
-            GracefulExit();
-        }
-        dbprintf('F', "TrapFileOpenHandler: just parsed mode (%s) from trapArgs\n", mode);
-    } else {
-        // Already in kernel space, no address translation necessary
-        dstrncpy(filename, (char *)(trapArgs[0]), FILE_MAX_FILENAME_LENGTH);
-        dstrncpy(mode, (char *)(trapArgs[1]), 10);
+        if (dst[i] == '\0') return FILE_SUCCESS;
     }
+    return FILE_FAIL;
+}
+
+// file_open(char *filename, char *mode)
+int TrapFileOpenHandler(uint32 *trapArgs, int sysMode) {
+    uint32 args[2];
+    char filename[FILE_MAX_FILENAME_LENGTH];
+    char mode[2];
+
+    if (sysMode) {
+        return FileOpen((const char *)trapArgs[0], (const char *)trapArgs[1]);
+    }
+    if (MemoryCopyUserToSystem(currentPCB, trapArgs, args, sizeof(args)) != sizeof(args) ||
+        CopyFileOpenString(filename, sizeof(filename), (char *)args[0]) == FILE_FAIL ||
+        CopyFileOpenString(mode, sizeof(mode), (char *)args[1]) == FILE_FAIL) {
+        return FILE_FAIL;
+    }
+
     dbprintf('F', "TrapFileOpenHandler: calling FileOpen(\"%s\", \"%s\")\n", filename, mode);
     return FileOpen(filename, mode);
 }
