@@ -32,7 +32,7 @@ int FileOpen(const char *filename, const char *mode)
     if (length == DFS_FAIL || mode == NULL) return FILE_FAIL;
     if (dindex("rwa", *mode) == NULL || mode[1] != '\0') return FILE_FAIL;
 
-    if (mutex_fd == INVALID_LOCK || LockHandleAcquire(mutex_fd) != SYNC_SUCCESS) {
+    if (LockHandleAcquire(mutex_fd) != SYNC_SUCCESS) {
         return FILE_FAIL;
     }
 
@@ -63,7 +63,17 @@ done:
 
 int FileClose(int handle)
 {
-    return FILE_FAIL;
+    int result = FILE_FAIL;
+
+    if (handle < 0 || handle >= FILE_MAX_OPEN_FILES) return FILE_FAIL;
+    if (LockHandleAcquire(mutex_fd) != SYNC_SUCCESS) return FILE_FAIL;
+
+    if (fds[handle].valid && fds[handle].pid == GetCurrentPid()) {
+        fds[handle].valid = 0;
+        result = FILE_SUCCESS;
+    }
+    LockHandleRelease(mutex_fd);
+    return result;
 }
 
 int FileRead(int handle, void *mem, int num_bytes)
@@ -87,7 +97,7 @@ int FileDelete(char *filename)
     int handle;
     int result = FILE_FAIL;
 
-    if (length == DFS_FAIL || mutex_fd == INVALID_LOCK) return FILE_FAIL;
+    if (length == DFS_FAIL) return FILE_FAIL;
     if (LockHandleAcquire(mutex_fd) != SYNC_SUCCESS) return FILE_FAIL;
 
     handle = find_handle_locked(filename, length);
@@ -107,7 +117,7 @@ int FileRename(char *oldname, char *newname)
     int handle;
     int result = FILE_FAIL;
 
-    if (length == DFS_FAIL || mutex_fd == INVALID_LOCK) return FILE_FAIL;
+    if (length == DFS_FAIL) return FILE_FAIL;
     if (LockHandleAcquire(mutex_fd) != SYNC_SUCCESS) return FILE_FAIL;
 
     handle = find_handle_locked(oldname, length);
