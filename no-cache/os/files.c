@@ -253,6 +253,7 @@ static int find_free_handle_locked(void)
 
 static int open_inode_for_mode(const char *filename, char mode)
 {
+    if (mode == 'r') return DfsInodeFilenameExists(filename);
     if (mode == 'w') {
         int existing = DfsInodeFilenameExists(filename);
         if (existing != DFS_FAIL && DfsInodeDelete(existing) == DFS_FAIL) {
