@@ -7,7 +7,8 @@
 #include "files.h"
 #include "synch.h"
 
-static int find_open_slot_locked(const char *filename, int length);
+static int find_handle_locked(const char *filename, int length);
+static int find_free_handle_locked(void);
 static int open_inode_for_mode(const char *filename, char mode);
 
 static file_descriptor fds[FILE_MAX_OPEN_FILES];
@@ -24,24 +25,19 @@ int FileOpen(const char *filename, const char *mode)
     int handle;
     int inode;
     int size;
-    int length = 0;
+    int length = DfsFilenameLength(filename);
     file_descriptor *fd;
     int result = FILE_FAIL;
 
-    if (filename == NULL || mode == NULL) return FILE_FAIL;
+    if (length == DFS_FAIL || mode == NULL) return FILE_FAIL;
     if (dindex("rwa", *mode) == NULL || mode[1] != '\0') return FILE_FAIL;
-
-    // Validate length of filename
-    while (length < FILE_MAX_FILENAME_LENGTH && filename[length] != '\0') {
-        length++;
-    }
-    if (length == 0 || length == FILE_MAX_FILENAME_LENGTH) return FILE_FAIL;
 
     if (mutex_fd == INVALID_LOCK || LockHandleAcquire(mutex_fd) != SYNC_SUCCESS) {
         return FILE_FAIL;
     }
 
-    handle = find_open_slot_locked(filename, length);
+    if (find_handle_locked(filename, length) != FILE_FAIL) goto done;
+    handle = find_free_handle_locked();
     if (handle == FILE_FAIL) goto done;
 
     inode = open_inode_for_mode(filename, *mode);
@@ -87,30 +83,64 @@ int FileSeek(int handle, int num_bytes, int from_where)
 
 int FileDelete(char *filename)
 {
-    return FILE_FAIL;
+    int length = DfsFilenameLength(filename);
+    int handle;
+    int result = FILE_FAIL;
+
+    if (length == DFS_FAIL || mutex_fd == INVALID_LOCK) return FILE_FAIL;
+    if (LockHandleAcquire(mutex_fd) != SYNC_SUCCESS) return FILE_FAIL;
+
+    handle = find_handle_locked(filename, length);
+    if (handle != FILE_FAIL && fds[handle].pid != GetCurrentPid()) goto done;
+    if (DfsInodeDeleteByFilename(filename) != DFS_SUCCESS) goto done;
+
+    if (handle != FILE_FAIL) fds[handle].valid = 0;
+    result = FILE_SUCCESS;
+done:
+    LockHandleRelease(mutex_fd);
+    return result;
 }
 
 int FileRename(char *oldname, char *newname)
 {
-    return FILE_FAIL;
+    int length = DfsFilenameLength(oldname);
+    int handle;
+    int result = FILE_FAIL;
+
+    if (length == DFS_FAIL || mutex_fd == INVALID_LOCK) return FILE_FAIL;
+    if (LockHandleAcquire(mutex_fd) != SYNC_SUCCESS) return FILE_FAIL;
+
+    handle = find_handle_locked(oldname, length);
+    if (handle != FILE_FAIL && fds[handle].pid != GetCurrentPid()) goto done;
+    if (DfsInodeRename(oldname, newname) != DFS_SUCCESS) goto done;
+
+    if (handle != FILE_FAIL) dstrcpy(fds[handle].filename, newname);
+    result = FILE_SUCCESS;
+done:
+    LockHandleRelease(mutex_fd);
+    return result;
 }
 
 // HELPERS
-// Return the first free descriptor only if the filename is not already open.
-static int find_open_slot_locked(const char *filename, int length)
+static int find_handle_locked(const char *filename, int length)
 {
     int h;
-    int free_handle = FILE_FAIL;
-
     for (h = 0; h < FILE_MAX_OPEN_FILES; h++) {
-        if (!fds[h].valid) {
-            if (free_handle == FILE_FAIL) free_handle = h;
-        } else if (dstrncmp(fds[h].filename, filename, length) == 0 &&
-                   fds[h].filename[length] == '\0') {
-            return FILE_FAIL;
+        if (fds[h].valid && dstrncmp(fds[h].filename, filename, length) == 0 &&
+            fds[h].filename[length] == '\0') {
+            return h;
         }
     }
-    return free_handle;
+    return FILE_FAIL;
+}
+
+static int find_free_handle_locked(void)
+{
+    int h;
+    for (h = 0; h < FILE_MAX_OPEN_FILES; h++) {
+        if (!fds[h].valid) return h;
+    }
+    return FILE_FAIL;
 }
 
 static int open_inode_for_mode(const char *filename, char mode)

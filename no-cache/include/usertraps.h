@@ -67,6 +67,7 @@ void dfs_invalidate();                  //trap 0x471
 unsigned int file_open(char *filename, char *mode);
 int file_close(unsigned int handle);
 int file_delete(char *filename);
+int file_rename(char *oldname, char *newname);
 int file_read(unsigned int handle, void *mem, int num_bytes);
 int file_write(unsigned int handle, void *mem, int num_bytes);
 int file_seek(unsigned int handle, int num_bytes, int from_where);

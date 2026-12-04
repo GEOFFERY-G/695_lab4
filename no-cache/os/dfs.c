@@ -374,6 +374,17 @@ int DfsWriteBlock(uint32 blocknum, dfs_block *b) {
 // Inode-based functions
 ////////////////////////////////////////////////////////////////////////////////
 
+// Return the length of a nonempty name that fits in an inode, or DFS_FAIL.
+int DfsFilenameLength(const char *filename) {
+    int length;
+
+    if (filename == NULL || filename[0] == '\0') return DFS_FAIL;
+    for (length = 1; length < DFS_MAX_FILENAME_LENGTH; length++) {
+        if (filename[length] == '\0') return length;
+    }
+    return DFS_FAIL;
+}
+
 // The caller must hold mutex_inodes and pass a validated filename length.
 static int DfsInodeFilenameExistsLocked(const char *filename, int length) {
     uint32 i;
@@ -452,6 +463,27 @@ int DfsInodeOpen(const char *filename) {
     return handle;
 }
 
+
+int DfsInodeRename(const char *oldname, const char *newname) {
+    int old_length = DfsFilenameLength(oldname);
+    int new_length = DfsFilenameLength(newname);
+    int handle;
+    int result = DFS_FAIL;
+
+    if (old_length == DFS_FAIL || new_length == DFS_FAIL || !sb.valid) return DFS_FAIL;
+    if (LockHandleAcquire(mutex_inodes) != SYNC_SUCCESS) return DFS_FAIL;
+    if (!sb.valid) goto done;
+
+    handle = DfsInodeFilenameExistsLocked(oldname, old_length);
+    if (handle == DFS_FAIL || DfsInodeFilenameExistsLocked(newname, new_length) != DFS_FAIL) {
+        goto done;
+    }
+    dstrcpy(inodes[handle].filename, newname);
+    result = DFS_SUCCESS;
+done:
+    LockHandleRelease(mutex_inodes);
+    return result;
+}
 
 // Holds blocks that need to be invalidated when deleting a inode.
 // Protected by mutex_inodes. Too big for the kernel stack.
@@ -563,23 +595,18 @@ done:
 // DFS_SUCCESS on success.
 //-----------------------------------------------------------------
 
-int DfsInodeDelete(uint32 handle) {
+// The caller holds mutex_inodes through the lookup and block deallocation.
+static int DfsInodeDeleteLocked(uint32 handle) {
     uint32 i;
     uint32 fbv_bytes;
     dfs_inode *inode;
-    int result = DFS_FAIL;
-
-    if (!sb.valid || LockHandleAcquire(mutex_inodes) != SYNC_SUCCESS) {
-        return DFS_FAIL;
-    }
     if (!sb.valid || handle >= sb.num_inodes) {
-        goto done;
+        return DFS_FAIL;
     }
 
     inode = &inodes[handle];
     if (!inode->valid) {
-        result = DFS_SUCCESS;
-        goto done;
+        return DFS_SUCCESS;
     }
 
     fbv_bytes = CEIL_DIV(sb.num_blocks, 8); // size of fbv
@@ -590,19 +617,38 @@ int DfsInodeDelete(uint32 handle) {
     bzero((char *)inode_delete_blocks, fbv_bytes);
     for (i = 0; i < DFS_INODE_DIRECT_BLOCK_AMT; i++) {
         if (DfsCollectDeleteBlockLocked(inode->blocks[i]) == DFS_FAIL) {
-            goto done;
+            return DFS_FAIL;
         }
     }
     if (DfsCollectIndirectDeleteBlocksLocked(inode->i_blocks, 1) == DFS_FAIL ||
         DfsCollectIndirectDeleteBlocksLocked(inode->ii_blocks, 2) == DFS_FAIL) {
-        goto done;
+        return DFS_FAIL;
     }
 
     // Once all blocks that need to be invalidated are known (stored in
     // inode_delete_blocks) go ahead and invalidate all of them.
-    result = DfsCommitInodeDeleteLocked(inode, fbv_bytes);
+    return DfsCommitInodeDeleteLocked(inode, fbv_bytes);
+}
 
-done:
+int DfsInodeDelete(uint32 handle) {
+    int result;
+    if (!sb.valid || LockHandleAcquire(mutex_inodes) != SYNC_SUCCESS) return DFS_FAIL;
+    result = DfsInodeDeleteLocked(handle);
+    LockHandleRelease(mutex_inodes);
+    return result;
+}
+
+int DfsInodeDeleteByFilename(const char *filename) {
+    int length = DfsFilenameLength(filename);
+    int handle;
+    int result = DFS_FAIL;
+
+    if (length == DFS_FAIL || !sb.valid) return DFS_FAIL;
+    if (LockHandleAcquire(mutex_inodes) != SYNC_SUCCESS) return DFS_FAIL;
+    if (sb.valid) {
+        handle = DfsInodeFilenameExistsLocked(filename, length);
+        if (handle != DFS_FAIL) result = DfsInodeDeleteLocked(handle);
+    }
     LockHandleRelease(mutex_inodes);
     return result;
 }

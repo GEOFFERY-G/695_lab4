@@ -35,7 +35,7 @@ void GracefulExit() {
 // file functions on the system
 //----------------------------------------------------------------------
 
-static int CopyFileOpenString(char *dst, int capacity, char *user_src) {
+static int CopyUserFileString(char *dst, int capacity, char *user_src) {
     int i;
 
     if (user_src == NULL) return FILE_FAIL;
@@ -58,8 +58,8 @@ int TrapFileOpenHandler(uint32 *trapArgs, int sysMode) {
         return FileOpen((const char *)trapArgs[0], (const char *)trapArgs[1]);
     }
     if (MemoryCopyUserToSystem(currentPCB, trapArgs, args, sizeof(args)) != sizeof(args) ||
-        CopyFileOpenString(filename, sizeof(filename), (char *)args[0]) == FILE_FAIL ||
-        CopyFileOpenString(mode, sizeof(mode), (char *)args[1]) == FILE_FAIL) {
+        CopyUserFileString(filename, sizeof(filename), (char *)args[0]) == FILE_FAIL ||
+        CopyUserFileString(mode, sizeof(mode), (char *)args[1]) == FILE_FAIL) {
         return FILE_FAIL;
     }
 
@@ -114,6 +114,21 @@ int TrapFileDeleteHandler(uint32 *trapArgs, int sysMode) {
         dstrncpy(filename, (char *)(trapArgs[0]), FILE_MAX_FILENAME_LENGTH);
     }
     return FileDelete(filename);
+}
+
+// file_rename(char *oldname, char *newname)
+static int TrapFileRenameHandler(uint32 *trapArgs, int sysMode) {
+    uint32 args[2];
+    char oldname[FILE_MAX_FILENAME_LENGTH];
+    char newname[FILE_MAX_FILENAME_LENGTH];
+
+    if (sysMode) return FileRename((char *)trapArgs[0], (char *)trapArgs[1]);
+    if (MemoryCopyUserToSystem(currentPCB, trapArgs, args, sizeof(args)) != sizeof(args) ||
+        CopyUserFileString(oldname, sizeof(oldname), (char *)args[0]) == FILE_FAIL ||
+        CopyUserFileString(newname, sizeof(newname), (char *)args[1]) == FILE_FAIL) {
+        return FILE_FAIL;
+    }
+    return FileRename(oldname, newname);
 }
 
 // file_read(uint32 handle, void *mem, int num_bytes)
@@ -737,6 +752,9 @@ dointerrupt (unsigned int cause, unsigned int iar, unsigned int isr,
             break;
         case TRAP_FILE_DELETE:
                 ProcessSetResult(currentPCB, TrapFileDeleteHandler(trapArgs, isr & DLX_STATUS_SYSMODE));
+            break;
+        case TRAP_FILE_RENAME:
+                ProcessSetResult(currentPCB, TrapFileRenameHandler(trapArgs, isr & DLX_STATUS_SYSMODE));
             break;
         case TRAP_FILE_READ:
                 ProcessSetResult(currentPCB, TrapFileReadHandler(trapArgs, isr & DLX_STATUS_SYSMODE));

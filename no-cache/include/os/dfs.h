@@ -27,9 +27,12 @@ int DfsReadBlock(uint32 blocknum, dfs_block *b);
 int DfsWriteBlock(uint32 blocknum, dfs_block *b);
 
 /* Inode Function */
+int DfsFilenameLength(const char *filename);
 int DfsInodeFilenameExists(const char *filename);
 int DfsInodeOpen(const char *filename);
 int DfsInodeDelete(uint32 handle);
+int DfsInodeDeleteByFilename(const char *filename);
+int DfsInodeRename(const char *oldname, const char *newname);
 int DfsInodeReadBytes(uint32 handle, void *mem, int start_byte, int num_bytes);
 int DfsInodeWriteBytes(uint32 handle, void *mem, int start_byte, int num_bytes);
 int DfsInodeFilesize(uint32 handle);
