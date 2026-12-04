@@ -167,9 +167,9 @@ int TrapFileReadHandler(uint32 *trapArgs, int sysMode) {
 
     // Copy bytes that we just read into user mem
     if (!sysMode) {
-        MemoryCopySystemToUser(currentPCB, mem, user_mem, num_bytes);
+        MemoryCopySystemToUser(currentPCB, mem, user_mem, ret);
     } else {
-        bcopy(mem, user_mem, num_bytes);
+        bcopy(mem, user_mem, ret);
     }
     
     return ret;

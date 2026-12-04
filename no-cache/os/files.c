@@ -7,9 +7,13 @@
 #include "files.h"
 #include "synch.h"
 
+// DFS takes byte offsets as signed 32-bit ints on DLX, so the largest offset is 2^31 - 1.
+#define FILE_MAX_POSITION 0x7fffffff
+
 static int find_handle_locked(const char *filename, int length);
 static int find_free_handle_locked(void);
 static int open_inode_for_mode(const char *filename, char mode);
+static file_descriptor *acquire_lock_if_owned_descriptor(lock_t lock, int handle);
 
 static file_descriptor fds[FILE_MAX_OPEN_FILES];
 static lock_t mutex_fd = INVALID_LOCK;
@@ -78,17 +82,97 @@ int FileClose(int handle)
 
 int FileRead(int handle, void *mem, int num_bytes)
 {
-    return FILE_FAIL;
+    file_descriptor *fd;
+    int count;
+    int size;
+    int result = FILE_FAIL;
+
+    if (num_bytes < 0 ||
+        num_bytes > FILE_MAX_READWRITE_BYTES || (num_bytes > 0 && mem == NULL)) {
+        return FILE_FAIL;
+    }
+    fd = acquire_lock_if_owned_descriptor(mutex_fd, handle);
+    if (fd == NULL) return FILE_FAIL;
+    if (fd->eof) goto done;
+
+    size = DfsInodeFilesize(fd->inode);
+    if (size == DFS_FAIL) goto done;
+
+    count = DfsInodeReadBytes(fd->inode, mem, (int)fd->pos, num_bytes);
+    if (count == DFS_FAIL) goto done;
+    fd->pos += count;
+    if (fd->pos >= (uint32)size) fd->eof = 1;
+    result = count;
+
+done:
+    LockHandleRelease(mutex_fd);
+    return result;
 }
 
 int FileWrite(int handle, void *mem, int num_bytes)
 {
-    return FILE_FAIL;
+    file_descriptor *fd;
+    int count;
+    int result = FILE_FAIL;
+
+    if (num_bytes < 0 ||
+        num_bytes > FILE_MAX_READWRITE_BYTES || (num_bytes > 0 && mem == NULL)) {
+        return FILE_FAIL;
+    }
+    fd = acquire_lock_if_owned_descriptor(mutex_fd, handle);
+    if (fd == NULL) return FILE_FAIL;
+    if (fd->mode == 'r') goto done;
+
+    count = DfsInodeWriteBytes(fd->inode, mem, (int)fd->pos, num_bytes);
+    if (count == DFS_FAIL) goto done;
+    fd->pos += count;
+    result = count;
+
+done:
+    LockHandleRelease(mutex_fd);
+    return result;
 }
 
 int FileSeek(int handle, int num_bytes, int from_where)
 {
-    return FILE_FAIL;
+    file_descriptor *fd;
+    int base;
+    int size;
+    int new_pos;
+    int result = FILE_FAIL;
+
+    fd = acquire_lock_if_owned_descriptor(mutex_fd, handle);
+    if (fd == NULL) return FILE_FAIL;
+
+    switch (from_where) {
+    case FILE_SEEK_SET:
+        base = 0;
+        break;
+    case FILE_SEEK_CUR:
+        base = (int)fd->pos;
+        break;
+    case FILE_SEEK_END:
+        size = DfsInodeFilesize(fd->inode);
+        if (size == DFS_FAIL) goto done;
+        base = size;
+        break;
+    default:
+        goto done;
+    }
+
+    // Bounds Check
+    if ((num_bytes < 0 && num_bytes < -base) ||
+        (num_bytes > 0 && base > FILE_MAX_POSITION - num_bytes)) goto done;
+
+    new_pos = base + num_bytes;
+    fd->pos = (uint32)new_pos;
+    // Every successful seek clears EOF, even when positioned at the end of the file.
+    fd->eof = 0;
+    result = FILE_SUCCESS;
+
+done:
+    LockHandleRelease(mutex_fd);
+    return result;
 }
 
 int FileDelete(char *filename)
@@ -142,6 +226,20 @@ static int find_handle_locked(const char *filename, int length)
         }
     }
     return FILE_FAIL;
+}
+
+// On success the caller holds lock and must release it after using the descriptor.
+static file_descriptor *acquire_lock_if_owned_descriptor(lock_t lock, int handle)
+{
+    if (handle < 0 || handle >= FILE_MAX_OPEN_FILES ||
+        LockHandleAcquire(lock) != SYNC_SUCCESS) {
+        return NULL;
+    }
+    if (!fds[handle].valid || fds[handle].pid != GetCurrentPid()) {
+        LockHandleRelease(lock);
+        return NULL;
+    }
+    return &fds[handle];
 }
 
 static int find_free_handle_locked(void)
