@@ -58,3 +58,4 @@ dkms.conf
 *.dwo
 /no-cache/apps/example/makeprocs/Makefile.depend
 /no-cache/os/work
+/cache/os/work
