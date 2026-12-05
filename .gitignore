@@ -62,3 +62,4 @@ dkms.conf
 /pattern1/os/work
 /pattern2/os/work
 /pattern3/os/work
+/dyn-pattern/os/work
