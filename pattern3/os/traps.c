@@ -805,6 +805,17 @@ dointerrupt (unsigned int cause, unsigned int iar, unsigned int isr,
                 iar, isr);
             GracefulExit ();
             break;
+        case TRAP_OVERFLOW:
+            // gcc-dlx uses trapping adds even for unsigned math, which must wrap.
+            // The wrapped result is already in the register, so a user process can
+            // continue at the next instruction. Overflow in the kernel is still fatal.
+            if (isr & DLX_STATUS_SYSMODE) {
+                printf ("Exiting after math overflow at iar=0x%x, isr=0x%x\n",
+                    iar, isr);
+                GracefulExit ();
+            }
+            currentPCB->currentSavedFrame[PROCESS_STACK_IAR] += 4;
+            break;
         case TRAP_ILLEGALINST:
             printf ("Exiting after illegal instruction at iar=0x%x, isr=0x%x\n",
                 iar, isr);
